@@ -140,6 +140,66 @@ def list_dir(path: str = ".") -> str:
 
 
 # ---------------------------------------------------------------------------
+# Image display (read-only, no permission needed)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def show_image(path: str) -> str:
+    """
+    Read an image file and return it as a base64 data URI so the MCP client
+    (Claude) can display it inline — like `cat` but for images. Supports
+    JPEG, PNG, GIF, WebP, BMP, TIFF, and SVG. Read-only; no permission
+    prompt required.
+
+    Args:
+        path: path to the image file
+    """
+    import base64
+    import mimetypes
+
+    SUPPORTED = {
+        ".jpg":  "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png":  "image/png",
+        ".gif":  "image/gif",
+        ".webp": "image/webp",
+        ".bmp":  "image/bmp",
+        ".tiff": "image/tiff",
+        ".tif":  "image/tiff",
+        ".svg":  "image/svg+xml",
+    }
+
+    p = Path(path).expanduser()
+    if not p.exists():
+        return f"ERROR: file not found: {p}"
+    if not p.is_file():
+        return f"ERROR: not a file: {p}"
+
+    ext = p.suffix.lower()
+    mime = SUPPORTED.get(ext)
+    if mime is None:
+        guessed, _ = mimetypes.guess_type(str(p))
+        mime = guessed if (guessed and guessed.startswith("image/")) else None
+    if mime is None:
+        return (
+            f"ERROR: unrecognised image extension '{ext}'. "
+            f"Supported: {', '.join(sorted(SUPPORTED))}"
+        )
+
+    try:
+        data = p.read_bytes()
+    except OSError as e:
+        return f"ERROR: {e}"
+
+    b64 = base64.b64encode(data).decode("ascii")
+    size_kb = len(data) // 1024
+    return (
+        f"image: {p.name} | {size_kb} KB | {mime}\n"
+        f"data:{mime};base64,{b64}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # File writing / creation / editing (permission-gated)
 # ---------------------------------------------------------------------------
 
@@ -854,16 +914,449 @@ def kicad_call(tool_name: str, arguments: dict = {}, project_dir: str = "") -> s
 
 
 # ---------------------------------------------------------------------------
-# Video analysis tool
-# Uses FFmpeg (subprocess) for fast frame extraction + resize + JPEG encode,
-# and OpenCV-Contrib + imagehash for perceptual deduplication.
-# Read-only — no permission prompt needed.
+# yt-dlp — download, inspect and extract from online video/audio
+# Requires: yt-dlp in PATH (pip install yt-dlp  or  pipx install yt-dlp)
+#           ffmpeg in PATH for post-processing / audio extraction
+# All download tools are permission-gated; info tools are read-only.
+# ---------------------------------------------------------------------------
+
+import shutil as _shutil
+import json as _ytjson
+
+_YTDLP_BIN = _shutil.which("yt-dlp") or "yt-dlp"
+
+
+def _ytdlp(*args: str, timeout: int = 120) -> tuple[int, str, str]:
+    """Run yt-dlp with args, return (returncode, stdout, stderr)."""
+    cmd = [_YTDLP_BIN, *args]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except FileNotFoundError:
+        return -1, "", "ERROR: yt-dlp not found in PATH — install with: pip install yt-dlp"
+    except subprocess.TimeoutExpired:
+        return -2, "", f"ERROR: yt-dlp timed out after {timeout}s"
+    except OSError as e:
+        return -3, "", f"ERROR: {e}"
+
+
+@mcp.tool()
+def yt_info(url: str) -> str:
+    """
+    Fetch metadata for a video/playlist URL without downloading anything.
+    Returns title, uploader, duration, view count, like count, description
+    (truncated), available formats summary, and subtitles list.
+    Read-only; no permission prompt required.
+
+    Args:
+        url: video or playlist URL (YouTube, Vimeo, Twitter/X, TikTok, etc.)
+    """
+    code, out, err = _ytdlp(
+        "--dump-json", "--no-playlist", "--no-warnings",
+        "--extractor-args", "youtube:skip=dash,hls",
+        url, timeout=30,
+    )
+    if code != 0:
+        return err or f"ERROR: yt-dlp exited {code}"
+
+    try:
+        d = _ytjson.loads(out.strip().splitlines()[0])
+    except Exception as e:
+        return f"ERROR: failed to parse yt-dlp JSON: {e}\nRaw:\n{out[:500]}"
+
+    dur = int(d.get("duration") or 0)
+    hh, rem = divmod(dur, 3600)
+    mm, ss  = divmod(rem, 60)
+
+    # Summarise formats
+    fmts = d.get("formats") or []
+    vid_fmts = sorted(
+        {f"{f.get('height', '?')}p" for f in fmts if f.get("vcodec", "none") != "none"},
+        key=lambda s: int(s[:-1]) if s[:-1].isdigit() else 0, reverse=True,
+    )
+    aud_fmts = sorted(
+        {f.get("acodec","?") for f in fmts if f.get("acodec","none") != "none" and f.get("vcodec","none") == "none"},
+    )
+
+    subs = list((d.get("subtitles") or {}).keys()) or ["none"]
+    auto_subs = list((d.get("automatic_captions") or {}).keys())
+
+    desc = (d.get("description") or "").strip()
+    desc_short = (desc[:400] + " …") if len(desc) > 400 else desc
+
+    lines = [
+        f"title:       {d.get('title','')}",
+        f"uploader:    {d.get('uploader', d.get('channel',''))}",
+        f"site:        {d.get('extractor_key', d.get('extractor',''))}",
+        f"url:         {d.get('webpage_url', url)}",
+        f"duration:    {hh:02d}:{mm:02d}:{ss:02d}  ({dur}s)",
+        f"views:       {d.get('view_count','N/A')}",
+        f"likes:       {d.get('like_count','N/A')}",
+        f"upload_date: {d.get('upload_date','N/A')}",
+        f"",
+        f"video resolutions: {', '.join(vid_fmts) or 'none'}",
+        f"audio codecs:      {', '.join(aud_fmts) or 'none'}",
+        f"subtitles:         {', '.join(subs[:20])}",
+        f"auto-captions:     {', '.join(auto_subs[:10]) or 'none'}",
+        f"",
+        f"description:\n{desc_short}",
+    ]
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_formats(url: str) -> str:
+    """
+    List every available format for a URL — format ID, extension, resolution,
+    codec, filesize, and note. Use format IDs with yt_download's format arg.
+    Read-only; no permission prompt required.
+
+    Args:
+        url: video URL
+    """
+    code, out, err = _ytdlp(
+        "--list-formats", "--no-playlist", "--no-warnings", url, timeout=30,
+    )
+    if code != 0:
+        return err or f"ERROR: yt-dlp exited {code}"
+    return out.strip() or "No format listing returned."
+
+
+@mcp.tool()
+def yt_download(
+    url: str,
+    output_dir: str = "~/Downloads",
+    format: str = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+    output_template: str = "%(title)s.%(ext)s",
+    limit_rate: str = "",
+    embed_subs: bool = False,
+    embed_thumbnail: bool = False,
+    write_info_json: bool = False,
+    extra_args: str = "",
+) -> str:
+    """
+    Download a video (or playlist item) from any yt-dlp-supported site.
+    Requires user permission via a desktop popup.
+
+    Args:
+        url:              video or playlist URL
+        output_dir:       directory to save into (default: ~/Downloads)
+        format:           yt-dlp format selector string, e.g.:
+                            "bestvideo+bestaudio/best"  — best quality (default)
+                            "best[height<=720]"         — cap at 720 p
+                            "bestaudio/best"            — audio only (pair with ext)
+                            "137+140"                   — specific format IDs from yt_formats
+        output_template:  yt-dlp -o template (default: "%(title)s.%(ext)s")
+        limit_rate:       download speed cap e.g. "2M" = 2 MB/s  (empty = unlimited)
+        embed_subs:       embed subtitles into the container (mp4/mkv)
+        embed_thumbnail:  embed thumbnail as cover art
+        write_info_json:  save a .info.json metadata sidecar file
+        extra_args:       raw extra CLI flags appended verbatim, e.g. "--no-playlist"
+    """
+    out_dir = Path(output_dir).expanduser()
+    allowed, msg = permissions.request_file_permission(
+        f"yt-dlp download to {out_dir.name}", str(out_dir)
+    )
+    if not allowed:
+        return _fmt_denied(msg)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    args = [
+        "--format", format,
+        "--output", str(out_dir / output_template),
+        "--no-warnings",
+        "--progress",
+        "--newline",
+    ]
+    if limit_rate:
+        args += ["--limit-rate", limit_rate]
+    if embed_subs:
+        args += ["--embed-subs", "--sub-langs", "en.*,en"]
+    if embed_thumbnail:
+        args.append("--embed-thumbnail")
+    if write_info_json:
+        args.append("--write-info-json")
+    if extra_args:
+        args += extra_args.split()
+
+    args.append(url)
+    code, out, err = _ytdlp(*args, timeout=3600)
+
+    lines = [f"[permission: {msg}]", f"exit code: {code}"]
+    if out:
+        lines.append(f"--- stdout ---\n{out.strip()}")
+    if err:
+        lines.append(f"--- stderr ---\n{err.strip()}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_download_audio(
+    url: str,
+    output_dir: str = "~/Downloads",
+    audio_format: str = "mp3",
+    audio_quality: str = "192K",
+    output_template: str = "%(title)s.%(ext)s",
+    embed_thumbnail: bool = True,
+    extra_args: str = "",
+) -> str:
+    """
+    Download and extract audio from a video URL as mp3/m4a/opus/flac/wav.
+    Requires ffmpeg in PATH for conversion. Requires user permission.
+
+    Args:
+        url:              video URL
+        output_dir:       directory to save into (default: ~/Downloads)
+        audio_format:     output format: mp3 | m4a | opus | flac | wav | best
+        audio_quality:    bitrate for mp3/m4a/opus (e.g. "192K", "320K", "5" for VBR 0-9)
+        output_template:  yt-dlp -o template
+        embed_thumbnail:  embed cover art into the audio file
+        extra_args:       raw extra CLI flags
+    """
+    out_dir = Path(output_dir).expanduser()
+    allowed, msg = permissions.request_file_permission(
+        f"yt-dlp audio download to {out_dir.name}", str(out_dir)
+    )
+    if not allowed:
+        return _fmt_denied(msg)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    args = [
+        "--extract-audio",
+        "--audio-format", audio_format,
+        "--audio-quality", audio_quality,
+        "--output", str(out_dir / output_template),
+        "--no-warnings",
+        "--newline",
+    ]
+    if embed_thumbnail:
+        args.append("--embed-thumbnail")
+    if extra_args:
+        args += extra_args.split()
+    args.append(url)
+
+    code, out, err = _ytdlp(*args, timeout=3600)
+    lines = [f"[permission: {msg}]", f"exit code: {code}"]
+    if out:
+        lines.append(f"--- stdout ---\n{out.strip()}")
+    if err:
+        lines.append(f"--- stderr ---\n{err.strip()}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_download_playlist(
+    url: str,
+    output_dir: str = "~/Downloads",
+    format: str = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+    output_template: str = "%(playlist_index)s - %(title)s.%(ext)s",
+    start_index: int = 1,
+    end_index: int = 0,
+    limit_rate: str = "",
+    archive_file: str = "",
+    extra_args: str = "",
+) -> str:
+    """
+    Download a full playlist or channel. Tracks already-downloaded videos
+    via an archive file so re-runs only fetch new entries.
+    Requires user permission.
+
+    Args:
+        url:             playlist or channel URL
+        output_dir:      directory to save into
+        format:          yt-dlp format selector
+        output_template: output filename template (playlist_index is handy)
+        start_index:     first playlist item to download (1-based)
+        end_index:       last playlist item (0 = download all)
+        limit_rate:      speed cap e.g. "5M"
+        archive_file:    path to yt-dlp archive file; created if absent
+                         (default: <output_dir>/yt-dlp-archive.txt)
+        extra_args:      raw extra CLI flags
+    """
+    out_dir = Path(output_dir).expanduser()
+    allowed, msg = permissions.request_file_permission(
+        f"yt-dlp playlist download to {out_dir.name}", str(out_dir)
+    )
+    if not allowed:
+        return _fmt_denied(msg)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    arch = Path(archive_file).expanduser() if archive_file else out_dir / "yt-dlp-archive.txt"
+
+    args = [
+        "--yes-playlist",
+        "--format", format,
+        "--output", str(out_dir / output_template),
+        "--download-archive", str(arch),
+        "--playlist-start", str(start_index),
+        "--no-warnings",
+        "--newline",
+    ]
+    if end_index > 0:
+        args += ["--playlist-end", str(end_index)]
+    if limit_rate:
+        args += ["--limit-rate", limit_rate]
+    if extra_args:
+        args += extra_args.split()
+    args.append(url)
+
+    code, out, err = _ytdlp(*args, timeout=86400)
+    lines = [f"[permission: {msg}]", f"archive: {arch}", f"exit code: {code}"]
+    if out:
+        lines.append(f"--- stdout ---\n{out.strip()}")
+    if err:
+        lines.append(f"--- stderr ---\n{err.strip()}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_subtitles(
+    url: str,
+    output_dir: str = "~/Downloads",
+    langs: str = "en",
+    sub_format: str = "srt",
+    auto_generated: bool = True,
+) -> str:
+    """
+    Download subtitles/captions for a video without downloading the video itself.
+    Requires user permission.
+
+    Args:
+        url:            video URL
+        output_dir:     directory to save subtitle files
+        langs:          comma-separated language codes, e.g. "en,es,fr"
+                        use "all" for every available language
+        sub_format:     subtitle format: srt | vtt | ass | lrc (default srt)
+        auto_generated: also try auto-generated captions if manual subs absent
+    """
+    out_dir = Path(output_dir).expanduser()
+    allowed, msg = permissions.request_file_permission(
+        f"yt-dlp subtitles to {out_dir.name}", str(out_dir)
+    )
+    if not allowed:
+        return _fmt_denied(msg)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    args = [
+        "--write-subs",
+        "--skip-download",
+        "--sub-langs", langs,
+        "--sub-format", sub_format,
+        "--output", str(out_dir / "%(title)s.%(ext)s"),
+        "--no-warnings",
+        "--no-playlist",
+    ]
+    if auto_generated:
+        args.append("--write-auto-subs")
+    args.append(url)
+
+    code, out, err = _ytdlp(*args, timeout=60)
+    lines = [f"[permission: {msg}]", f"exit code: {code}"]
+    if out:
+        lines.append(f"--- stdout ---\n{out.strip()}")
+    if err:
+        lines.append(f"--- stderr ---\n{err.strip()}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_thumbnail(url: str, output_dir: str = "~/Downloads") -> str:
+    """
+    Download the thumbnail image for a video URL.
+    Requires user permission.
+
+    Args:
+        url:        video URL
+        output_dir: directory to save the thumbnail
+    """
+    out_dir = Path(output_dir).expanduser()
+    allowed, msg = permissions.request_file_permission(
+        f"yt-dlp thumbnail to {out_dir.name}", str(out_dir)
+    )
+    if not allowed:
+        return _fmt_denied(msg)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    args = [
+        "--write-thumbnail",
+        "--skip-download",
+        "--no-playlist",
+        "--no-warnings",
+        "--output", str(out_dir / "%(title)s.%(ext)s"),
+        url,
+    ]
+    code, out, err = _ytdlp(*args, timeout=30)
+    lines = [f"[permission: {msg}]", f"exit code: {code}"]
+    if out:
+        lines.append(out.strip())
+    if err:
+        lines.append(err.strip())
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def yt_search(query: str, max_results: int = 10, site: str = "youtube") -> str:
+    """
+    Search a site via yt-dlp and return video titles + URLs.
+    Read-only; no permission prompt required.
+
+    Args:
+        query:       search query string
+        max_results: number of results to return (default 10, max 50)
+        site:        yt-dlp search prefix — "youtube" (ytsearch), "soundcloud"
+                     (scsearch), or "bilibili" (bilisearch)
+    """
+    max_results = min(max(1, max_results), 50)
+    prefix_map = {"youtube": "ytsearch", "soundcloud": "scsearch", "bilibili": "bilisearch"}
+    prefix = prefix_map.get(site.lower(), "ytsearch")
+    search_url = f"{prefix}{max_results}:{query}"
+
+    code, out, err = _ytdlp(
+        "--dump-json", "--flat-playlist", "--no-warnings",
+        search_url, timeout=45,
+    )
+    if code != 0:
+        return err or f"ERROR: yt-dlp exited {code}"
+
+    results = []
+    for line in out.strip().splitlines():
+        try:
+            d = _ytjson.loads(line)
+        except Exception:
+            continue
+        dur = int(d.get("duration") or 0)
+        mm, ss = divmod(dur, 60)
+        results.append(
+            f"{len(results)+1:2d}. {d.get('title','?')}  [{mm}:{ss:02d}]\n"
+            f"    {d.get('url') or d.get('webpage_url','')}"
+        )
+    return "\n".join(results) if results else "No results found."
+
+
+@mcp.tool()
+def yt_update() -> str:
+    """
+    Update yt-dlp to the latest version. Read-only binary update;
+    no filesystem permission prompt needed.
+    """
+    code, out, err = _ytdlp("--update", timeout=60)
+    combined = (out + "\n" + err).strip()
+    return combined or f"exit code: {code}"
+
+
+# ---------------------------------------------------------------------------
+# Video analysis & processing tools
+# Uses FFmpeg (subprocess) for frame extraction, transcoding, and editing.
+# OpenCV + perceptual hashing for smart frame deduplication.
+# Read-only analysis tools need no permission; write/transcode tools do.
 # ---------------------------------------------------------------------------
 
 import base64 as _base64
 import hashlib as _hashlib
 import tempfile as _tempfile
-import shutil as _shutil
 
 def _check_deps() -> tuple[bool, bool]:
     """Returns (has_cv2, has_ffmpeg)."""
@@ -897,46 +1390,28 @@ def _probe_video(p: Path) -> dict:
     Run ffprobe on a video file and return a dict of metadata.
     Keys: width, height, duration_sec, fps, codec, pix_fmt, bit_rate,
           audio_codec, audio_sample_rate, audio_channels, file_size_mb,
-          nb_frames (may be None), rotation (may be 0).
+          nb_frames (may be None), rotation (may be 0), chapters, nb_streams.
     """
-    # Video stream
-    v_cmd = [
+    import json
+
+    full_cmd = [
         "ffprobe", "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries",
-        "stream=width,height,r_frame_rate,codec_name,pix_fmt,bit_rate,nb_frames"
-        ":stream_tags=rotate",
-        "-of", "json",
-        str(p),
-    ]
-    # Audio stream
-    a_cmd = [
-        "ffprobe", "-v", "error",
-        "-select_streams", "a:0",
-        "-show_entries", "stream=codec_name,sample_rate,channels,bit_rate",
-        "-of", "json",
-        str(p),
-    ]
-    # Container / format
-    f_cmd = [
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration,size,bit_rate,format_long_name",
+        "-show_streams", "-show_format", "-show_chapters",
         "-of", "json",
         str(p),
     ]
 
     def run(cmd):
-        import json
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         return json.loads(r.stdout) if r.stdout.strip() else {}
 
-    vj = run(v_cmd)
-    aj = run(a_cmd)
-    fj = run(f_cmd)
+    data = run(full_cmd)
+    streams  = data.get("streams", [])
+    fmt      = data.get("format", {})
+    chapters = data.get("chapters", [])
 
-    vs = (vj.get("streams") or [{}])[0]
-    as_ = (aj.get("streams") or [{}])[0]
-    fmt = fj.get("format", {})
+    vs  = next((s for s in streams if s.get("codec_type") == "video"), {})
+    as_ = next((s for s in streams if s.get("codec_type") == "audio"), {})
 
     # Parse fractional fps like "30000/1001"
     raw_fps = vs.get("r_frame_rate", "0/1")
@@ -946,13 +1421,20 @@ def _probe_video(p: Path) -> dict:
     except Exception:
         fps_val = 0.0
 
-    duration = float(fmt.get("duration") or 0)
+    duration   = float(fmt.get("duration") or 0)
     size_bytes = int(fmt.get("size") or 0)
 
     rotation = 0
     tags = vs.get("tags", {})
     if isinstance(tags, dict):
         rotation = int(tags.get("rotate", 0))
+    # Also check side_data_list for display matrix rotation (newer ffprobe)
+    for sd in vs.get("side_data_list", []):
+        if sd.get("side_data_type") == "Display Matrix":
+            try:
+                rotation = abs(int(sd.get("rotation", 0)))
+            except Exception:
+                pass
 
     nb_frames = vs.get("nb_frames")
     if nb_frames:
@@ -977,6 +1459,8 @@ def _probe_video(p: Path) -> dict:
         "audio_bitrate_kbps": round(int(as_.get("bit_rate") or 0) / 1000, 1),
         "container":          fmt.get("format_long_name", "unknown"),
         "file_size_mb":       round(size_bytes / 1_048_576, 2),
+        "chapters":           chapters,
+        "nb_streams":         len(streams),
     }
 
 
@@ -1113,8 +1597,9 @@ def _extract_frames(
 def details_video(path: str) -> str:
     """
     Return full technical metadata for a video file without extracting any
-    frames. Includes resolution, duration, FPS, codec, pixel format,
-    bitrate, audio info, rotation, container format, and file size.
+    frames. Includes resolution (display-corrected for rotation), duration,
+    FPS, codec, pixel format, bitrate, audio info, chapter list, stream
+    count, container format, and file size.
     Read-only; no permission prompt required.
 
     Args:
@@ -1133,18 +1618,32 @@ def details_video(path: str) -> str:
     except Exception as e:
         return f"ERROR: ffprobe failed: {e}"
 
+    # Rotation-aware display resolution
+    rot = m.get("rotation", 0)
+    disp_w, disp_h = (m["height"], m["width"]) if rot in (90, 270) else (m["width"], m["height"])
+
     dur = m["duration_sec"]
     hh, rem = divmod(int(dur), 3600)
     mm, ss  = divmod(rem, 60)
 
+    # Chapter listing
+    chap_lines: list[str] = []
+    for i, ch in enumerate(m.get("chapters", []), 1):
+        cs = int(ch.get("start_time", 0))
+        ch_hh, cr = divmod(cs, 3600)
+        ch_mm, ch_ss = divmod(cr, 60)
+        chap_lines.append(f"  {i:2d}. [{ch_hh:02d}:{ch_mm:02d}:{ch_ss:02d}]  {ch.get('title','')}")
+
     lines = [
         f"file:            {p.name}",
-        f"size:            {m['file_size_mb']} MB",
+        f"path:            {p}",
+        f"size:            {m['file_size_mb']} MB  ({p.stat().st_size:,} bytes)",
         f"container:       {m['container']}",
+        f"streams:         {m.get('nb_streams', 'N/A')}",
         f"",
         f"--- Video ---",
-        f"resolution:      {m['width']}x{m['height']}"
-            + (f"  (rotated {m['rotation']}°)" if m['rotation'] else ""),
+        f"storage res:     {m['width']}x{m['height']}"
+            + (f"  → display {disp_w}x{disp_h} (rotated {rot}°)" if rot else ""),
         f"duration:        {hh:02d}:{mm:02d}:{ss:02d}  ({dur:.3f}s)",
         f"fps:             {m['fps']}",
         f"total frames:    {m['nb_frames'] if m['nb_frames'] else 'N/A (not in header)'}",
@@ -1158,6 +1657,8 @@ def details_video(path: str) -> str:
         f"channels:        {m['audio_channels']}",
         f"bitrate:         {m['audio_bitrate_kbps']} kbps",
     ]
+    if chap_lines:
+        lines += ["", f"--- Chapters ({len(chap_lines)}) ---"] + chap_lines
     return "\n".join(lines)
 
 
