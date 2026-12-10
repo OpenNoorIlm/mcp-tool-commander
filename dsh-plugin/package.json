@@ -1,0 +1,12 @@
+{
+  "name": "fs-shell-mcp-dsh-plugin",
+  "version": "0.1.0",
+  "description": "dsh bundle: connects the local fs-shell MCP server through @deepseek-ai/dsh-mcp-client",
+  "license": "MIT",
+  "main": "index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

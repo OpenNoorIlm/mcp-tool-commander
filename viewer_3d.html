@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>3D Model Viewer — MCP Tool Commander</title>
+    <style>
+        :root {
+            --bg: #0f111a;
+            --card: #181b28;
+            --text: #eef0fb;
+            --sub: #9aa3c0;
+            --line: #2a2f45;
+            --accent: #7986cb;
+            --accent-soft: #1f2338;
+            --success: #4caf50;
+            --warning: #ffb300;
+            --danger: #ef5350;
+            --shadow: 0 4px 24px rgba(0,0,0,.4);
+            --radius: 12px;
+            --radius-sm: 8px;
+            --transition: all .15s ease;
+            --panel-w: 320px;
+            --header-h: 56px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0 }
+        html, body { height: 100%; overflow: hidden; background: var(--bg); }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+            color: var(--text); font-size: 14px; line-height: 1.5;
+            display: flex; flex-direction: column;
+        }
+        .hidden { display: none !important }
+
+        /* Header */
+        header {
+            height: var(--header-h); display: flex; align-items: center; justify-content: space-between;
+            padding: 0 16px; background: var(--card); border-bottom: 1px solid var(--line);
+            position: relative; z-index: 10; flex-shrink: 0;
+        }
+        header h1 { font-size: 15px; font-weight: 700; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px }
+        header h1::before { content: "🔷"; font-size: 18px }
+        .header-actions { display: flex; align-items: center; gap: 8px }
+        .icon-btn {
+            width: 32px; height: 32px; border: none; border-radius: 8px; background: transparent; color: var(--sub);
+            cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 16px; transition: var(--transition);
+        }
+        .icon-btn:hover { background: var(--line); color: var(--text) }
+        .icon-btn.active { background: var(--accent-soft); color: var(--accent) }
+        .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+        /* Main Layout */
+        main { flex: 1; display: flex; overflow: hidden; position: relative }
+
+        /* 3D Canvas */
+        #canvas-container {
+            flex: 1; position: relative; background: var(--bg);
+        }
+        #canvas-container canvas { display: block; width: 100%; height: 100%; }
+
+        /* Control Panel */
+        .control-panel {
+            width: var(--panel-w); min-width: 280px; max-width: 400px; background: var(--card);
+            border-left: 1px solid var(--line); display: flex; flex-direction: column; flex-shrink: 0;
+            transition: width .2s ease; overflow: hidden;
+        }
+        .panel-header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between }
+        .panel-title { font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--sub) }
+        .panel-content { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 16px; }
+
+        /* Control Sections */
+        .control-section { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; background: var(--bg); }
+        .section-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--sub); margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+        .control-row { display: flex; gap: 8px; margin-bottom: 8px; }
+        .control-row:last-child { margin-bottom: 0; }
+        .control-input { flex: 1; padding: 8px 10px; border: 1.5px solid var(--line); border-radius: var(--radius-sm); background: var(--card); color: var(--text); font: inherit; outline: none; transition: var(--transition); }
+        .control-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft) }
+        .control-label { min-width: 50px; font-size: 12px; color: var(--sub); display: flex; align-items: center; }
+        .btn { padding: 8px 12px; border: 1.5px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; transition: var(--transition); }
+        .btn:hover { border-color: var(--accent) }
+        .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text) }
+        .btn.small { padding: 6px 10px; font-size: 12px }
+        .btn-group { display: flex; gap: 6px; }
+
+        /* Preset Views */
+        .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+        .preset-btn { padding: 8px 4px; border: 1.5px solid var(--line); border-radius: var(--radius-sm); background: var(--card); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; transition: var(--transition); }
+        .preset-btn:hover { border-color: var(--accent); background: var(--accent-soft) }
+        .preset-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent) }
+
+        /* Screenshot Button */
+        .screenshot-btn { width: 100%; padding: 10px; background: var(--accent); border: none; border-radius: var(--radius-sm); color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; transition: var(--transition); display: flex; align-items: center; justify-content: center; gap: 8px; }
+        .screenshot-btn:hover { filter: brightness(1.05) }
+
+        /* Model Info */
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; }
+        .info-item { padding: 8px; background: var(--card); border-radius: var(--radius-sm); border: 1px solid var(--line); }
+        .info-label { font-size: 10px; text-transform: uppercase; color: var(--sub); }
+        .info-value { font-family: monospace; font-size: 11px; color: var(--text); word-break: break-all; }
+
+        /* Resize Handle */
+        .resize-handle {
+            position: absolute; top: 0; left: 0; width: 8px; height: 100%; cursor: col-resize; opacity: 0; transition: opacity .15s;
+        }
+        .control-panel:hover .resize-handle { opacity: .3 }
+        .resize-handle:hover, .resize-handle.dragging { opacity: 1; background: var(--accent-soft) }
+
+        /* Toast */
+        .toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 200; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+        .toast { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; display: flex; align-items: center; gap: 10px; box-shadow: var(--shadow); animation: slideIn .3s ease; max-width: 360px; pointer-events: auto; }
+        @keyframes slideIn { from { opacity: 0; transform: translateX(100%) } to { opacity: 1; transform: none } }
+        .toast.success { border-left: 4px solid var(--success) }
+        .toast.error { border-left: 4px solid var(--danger) }
+        .toast.info { border-left: 4px solid var(--accent) }
+
+        /* Scrollbars */
+        ::-webkit-scrollbar { width: 8px; height: 8px }
+        ::-webkit-scrollbar-track { background: transparent }
+        ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; border: 2px solid transparent; background-clip: content-box }
+        ::-webkit-scrollbar-thumb:hover { background: var(--sub); border-radius: 99px; border: 2px solid transparent; background-clip: content-box }
+
+        /* Reduced motion */
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important } }
+    </style>
+</head>
+<body>
+<header>
+    <h1 id="windowTitle">3D Model Viewer</h1>
+    <div class="header-actions">
+        <button class="icon-btn" id="pinBtn" title="Pinned (click to unpin)" aria-pressed="true">📌</button>
+        <button class="icon-btn hidden" id="closeBtn" title="Close window">✕</button>
+    </div>
+</header>
+<main>
+    <div id="canvas-container"></div>
+    <div class="resize-handle" id="resizeHandle"></div>
+    <aside class="control-panel" id="controlPanel" role="complementary">
+        <div class="panel-header">
+            <span class="panel-title">Controls</span>
+            <button class="icon-btn" id="collapsePanel" title="Collapse panel">◀</button>
+        </div>
+        <div class="panel-content">
+            <!-- Camera Controls -->
+            <div class="control-section">
+                <h3 class="section-title">📷 Camera</h3>
+                <div class="control-row">
+                    <span class="control-label">Pos X</span>
+                    <input type="number" class="control-input" id="camPosX" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Pos Y</span>
+                    <input type="number" class="control-input" id="camPosY" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Pos Z</span>
+                    <input type="number" class="control-input" id="camPosZ" step="0.1" value="5">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Tgt X</span>
+                    <input type="number" class="control-input" id="camTgtX" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Tgt Y</span>
+                    <input type="number" class="control-input" id="camTgtY" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Tgt Z</span>
+                    <input type="number" class="control-input" id="camTgtZ" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Up X</span>
+                    <input type="number" class="control-input" id="camUpX" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Up Y</span>
+                    <input type="number" class="control-input" id="camUpY" step="0.1" value="1">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Up Z</span>
+                    <input type="number" class="control-input" id="camUpZ" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <button class="btn primary" id="applyCamera">Apply Camera</button>
+                    <button class="btn" id="resetCamera">Reset</button>
+                </div>
+                <h4 class="section-title" style="margin-top:12px">Presets</h4>
+                <div class="preset-grid">
+                    <button class="preset-btn" data-preset="front">Front</button>
+                    <button class="preset-btn" data-preset="back">Back</button>
+                    <button class="preset-btn" data-preset="left">Left</button>
+                    <button class="preset-btn" data-preset="right">Right</button>
+                    <button class="preset-btn" data-preset="top">Top</button>
+                    <button class="preset-btn" data-preset="bottom">Bottom</button>
+                    <button class="preset-btn" data-preset="iso">Isometric</button>
+                    <button class="preset-btn" data-preset="iso2">Iso 2</button>
+                    <button class="preset-btn" data-preset="iso3">Iso 3</button>
+                </div>
+            </div>
+
+            <!-- Model Controls -->
+            <div class="control-section">
+                <h3 class="section-title">🔷 Model</h3>
+                <div class="control-row">
+                    <span class="control-label">Rot X</span>
+                    <input type="number" class="control-input" id="modelRotX" step="1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Rot Y</span>
+                    <input type="number" class="control-input" id="modelRotY" step="1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Rot Z</span>
+                    <input type="number" class="control-input" id="modelRotZ" step="1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Pos X</span>
+                    <input type="number" class="control-input" id="modelPosX" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Pos Y</span>
+                    <input type="number" class="control-input" id="modelPosY" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Pos Z</span>
+                    <input type="number" class="control-input" id="modelPosZ" step="0.1" value="0">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Scale X</span>
+                    <input type="number" class="control-input" id="modelScaleX" step="0.1" value="1">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Scale Y</span>
+                    <input type="number" class="control-input" id="modelScaleY" step="0.1" value="1">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Scale Z</span>
+                    <input type="number" class="control-input" id="modelScaleZ" step="0.1" value="1">
+                </div>
+                <div class="control-row">
+                    <button class="btn primary" id="applyModel">Apply Model</button>
+                    <button class="btn" id="resetModel">Reset</button>
+                </div>
+                <div class="control-row">
+                    <button class="btn" id="uniformScale">Uniform Scale</button>
+                </div>
+            </div>
+
+            <!-- Render Settings -->
+            <div class="control-section">
+                <h3 class="section-title">⚙️ Render</h3>
+                <div class="control-row">
+                    <span class="control-label">FOV</span>
+                    <input type="number" class="control-input" id="fov" step="1" value="50" min="10" max="120">
+                </div>
+                <div class="control-row">
+                    <label class="control-label" style="flex:1; cursor:pointer;">
+                        <input type="checkbox" id="wireframe" style="margin-right:8px;"> Wireframe
+                    </label>
+                </div>
+                <div class="control-row">
+                    <label class="control-label" style="flex:1; cursor:pointer;">
+                        <input type="checkbox" id="grid" checked style="margin-right:8px;"> Grid
+                    </label>
+                </div>
+                <div class="control-row">
+                    <label class="control-label" style="flex:1; cursor:pointer;">
+                        <input type="checkbox" id="axes" checked style="margin-right:8px;"> Axes
+                    </label>
+                </div>
+                <div class="control-row">
+                    <label class="control-label" style="flex:1; cursor:pointer;">
+                        <input type="checkbox" id="shadows" style="margin-right:8px;"> Shadows
+                    </label>
+                </div>
+                <div class="control-row">
+                    <label class="control-label" style="flex:1; cursor:pointer;">
+                        <input type="checkbox" id="autoRotate" style="margin-right:8px;"> Auto Rotate
+                    </label>
+                </div>
+            </div>
+
+            <!-- Screenshot -->
+            <div class="control-section">
+                <h3 class="section-title">📸 Capture</h3>
+                <div class="control-row">
+                    <span class="control-label">Width</span>
+                    <input type="number" class="control-input" id="shotWidth" value="1920" min="100" max="7680">
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Height</span>
+                    <input type="number" class="control-input" id="shotHeight" value="1080" min="100" max="7680">
+                </div>
+                <div class="control-row">
+                    <button class="screenshot-btn" id="screenshotBtn">📸 Take Screenshot</button>
+                </div>
+            </div>
+
+            <!-- Model Info -->
+            <div class="control-section">
+                <h3 class="section-title">📋 Info</h3>
+                <div class="info-grid">
+                    <div class="info-item"><div class="info-label">Triangles</div><div class="info-value" id="infoTriangles">-</div></div>
+                    <div class="info-item"><div class="info-label">Vertices</div><div class="info-value" id="infoVertices">-</div></div>
+                    <div class="info-item"><div class="info-label">Meshes</div><div class="info-value" id="infoMeshes">-</div></div>
+                    <div class="info-item"><div class="info-label">Materials</div><div class="info-value" id="infoMaterials">-</div></div>
+                    <div class="info-item"><div class="info-label">BBox Min</div><div class="info-value" id="infoBBoxMin">-</div></div>
+                    <div class="info-item"><div class="info-label">BBox Max</div><div class="info-value" id="infoBBoxMax">-</div></div>
+                    <div class="info-item"><div class="info-label">Center</div><div class="info-value" id="infoCenter">-</div></div>
+                    <div class="info-item"><div class="info-label">Size</div><div class="info-value" id="infoSize">-</div></div>
+                </div>
+            </div>
+        </div>
+    </aside>
+</main>
+
+<!-- Toast Container -->
+<div class="toast-container" id="toastContainer"></div>
+
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+    }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+
+// ===== STATE =====
+const state = {
+    modelPath: '',
+    model: null,
+    camera: null,
+    scene: null,
+    renderer: null,
+    controls: null,
+    transformControls: null,
+    gridHelper: null,
+    axesHelper: null,
+    autoRotate: false,
+    pinned: true,
+    panelCollapsed: false,
+    dragSource: null,
+};
+
+// ===== UTILITIES =====
+const $ = (sel, root=document) => root.querySelector(sel);
+const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const formatVec3 = (v) => v ? `${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)}` : '-';
+
+// ===== TOAST =====
+function showToast(message, type='info') {
+    const container = $('#toastContainer');
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => { toast.style.animation = 'slideIn .3s ease reverse'; setTimeout(() => toast.remove(), 300); }, 4000);
+}
+
+// ===== SEND TO SERVER =====
+function sendToServer(action, payload) {
+    // Send via postMessage to parent (Python process)
+    window.parent?.postMessage({action, payload}, '*');
+}
+
+// ===== THREE.JS SETUP =====
+async function initThree() {
+    const container = $('#canvas-container');
+    
+    // Renderer
+    state.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    state.renderer.setSize(container.clientWidth, container.clientHeight);
+    state.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    state.renderer.shadowMap.enabled = true;
+    state.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    state.renderer.toneMappingExposure = 1.0;
+    container.appendChild(state.renderer.domElement);
+
+    // Scene
+    state.scene = new THREE.Scene();
+    state.scene.background = new THREE.Color(0x0f111a);
+
+    // Camera
+    state.camera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 1000);
+    state.camera.position.set(0, 0, 5);
+
+    // Controls
+    state.controls = new OrbitControls(state.camera, state.renderer.domElement);
+    state.controls.enableDamping = true;
+    state.controls.dampingFactor = 0.05;
+    state.controls.enablePan = true;
+    state.controls.minDistance = 0.5;
+    state.controls.maxDistance = 100;
+    state.controls.target.set(0, 0, 0);
+
+    // Transform Controls
+    state.transformControls = new TransformControls(state.camera, state.renderer.domElement);
+    state.transformControls.setMode('translate');
+    state.transformControls.setSpace('world');
+    state.transformControls.addEventListener('change', () => updateModelInputs());
+    state.transformControls.addEventListener('mouseDown', () => state.controls.enabled = false);
+    state.transformControls.addEventListener('mouseUp', () => state.controls.enabled = true);
+    state.scene.add(state.transformControls);
+
+    // Grid
+    state.gridHelper = new THREE.GridHelper(10, 20, 0x444444, 0x222222);
+    state.scene.add(state.gridHelper);
+
+    // Axes
+    state.axesHelper = new THREE.AxesHelper(2);
+    state.scene.add(state.axesHelper);
+
+    // Lights
+    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    state.scene.add(ambient);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(5, 10, 7);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 0.5;
+    dirLight.shadow.camera.far = 50;
+    dirLight.shadow.camera.left = -10;
+    dirLight.shadow.camera.right = 10;
+    dirLight.shadow.camera.top = 10;
+    dirLight.shadow.camera.bottom = -10;
+    state.scene.add(dirLight);
+
+    const dirLight2 = new THREE.DirectionalLight(0xffffff, 0.3);
+    dirLight2.position.set(-5, 5, -5);
+    state.scene.add(dirLight2);
+
+    // Resize handler
+    window.addEventListener('resize', onResize);
+
+    // Animation loop
+    animate();
+
+    console.log('[Three.js] Initialized');
+}
+
+// ===== ANIMATION LOOP =====
+function animate() {
+    requestAnimationFrame(animate);
+    
+    if (state.controls) state.controls.update();
+    
+    if (state.autoRotate && state.model) {
+        state.model.rotation.y += 0.002;
+    }
+    
+    if (state.renderer && state.scene && state.camera) {
+        state.renderer.render(state.scene, state.camera);
+    }
+}
+
+function onResize() {
+    const container = $('#canvas-container');
+    if (state.camera && state.renderer) {
+        state.camera.aspect = container.clientWidth / container.clientHeight;
+        state.camera.updateProjectionMatrix();
+        state.renderer.setSize(container.clientWidth, container.clientHeight);
+    }
+}
+
+// ===== MODEL LOADING =====
+async function loadModel(path) {
+    try {
+        showToast('Loading model...', 'info');
+        
+        const ext = path.split('.').pop().toLowerCase();
+        let loader;
+        
+        if (ext === 'gltf' || ext === 'glb') {
+            loader = new GLTFLoader();
+        } else if (ext === 'obj') {
+            loader = new OBJLoader();
+        } else {
+            throw new Error(`Unsupported format: ${ext}`);
+        }
+
+        // Use path directly - it can be http:// or file:// URL
+        const model = await new Promise((resolve, reject) => {
+            loader.load(
+                path,
+                (gltf) => resolve(gltf.scene || gltf),
+                undefined,
+                (err) => reject(err)
+            );
+        });
+
+        // Remove old model
+        if (state.model) {
+            state.scene.remove(state.model);
+            disposeModel(state.model);
+        }
+
+        state.model = model;
+        state.scene.add(model);
+
+        // Enable shadows
+        model.traverse((child) => {
+            if (child.isMesh) {
+                child.castShadow = true;
+                child.receiveShadow = true;
+            }
+        });
+
+        // Fit camera to model
+        fitCameraToModel(model);
+
+        // Attach transform controls
+        state.transformControls.attach(model);
+
+        // Update info
+        updateModelInfo(model);
+
+        showToast('Model loaded successfully', 'success');
+        sendToServer('model_loaded', { path });
+        
+    } catch (err) {
+        console.error('[Viewer] Load error:', err);
+        showToast(`Failed to load model: ${err.message}`, 'error');
+    }
+}
+
+function disposeModel(model) {
+    model.traverse((child) => {
+        if (child.isMesh) {
+            child.geometry?.dispose();
+            if (Array.isArray(child.material)) {
+                child.material.forEach(m => m.dispose());
+            } else {
+                child.material?.dispose();
+            }
+        }
+    });
+}
+
+function fitCameraToModel(model) {
+    const box = new THREE.Box3().setFromObject(model);
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const fov = state.camera.fov * (Math.PI / 180);
+    let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2));
+    cameraZ *= 1.5; // Add some padding
+    
+    state.camera.position.set(center.x, center.y, center.z + cameraZ);
+    state.controls.target.copy(center);
+    state.controls.update();
+}
+
+function updateModelInfo(model) {
+    let triangles = 0, vertices = 0, meshes = 0, materials = new Set();
+    const bbox = new THREE.Box3().setFromObject(model);
+    
+    model.traverse((child) => {
+        if (child.isMesh) {
+            meshes++;
+            const geom = child.geometry;
+            if (geom.index) {
+                triangles += geom.index.count / 3;
+            } else if (geom.attributes.position) {
+                triangles += geom.attributes.position.count / 3;
+            }
+            vertices += geom.attributes.position?.count || 0;
+            if (child.material) {
+                if (Array.isArray(child.material)) {
+                    child.material.forEach(m => materials.add(m.uuid));
+                } else {
+                    materials.add(child.material.uuid);
+                }
+            }
+        }
+    });
+
+    $('#infoTriangles').textContent = triangles.toLocaleString();
+    $('#infoVertices').textContent = vertices.toLocaleString();
+    $('#infoMeshes').textContent = meshes;
+    $('#infoMaterials').textContent = materials.size;
+    $('#infoBBoxMin').textContent = formatVec3(bbox.min);
+    $('#infoBBoxMax').textContent = formatVec3(bbox.max);
+    $('#infoCenter').textContent = formatVec3(bbox.getCenter(new THREE.Vector3()));
+    $('#infoSize').textContent = formatVec3(bbox.getSize(new THREE.Vector3()));
+}
+
+function updateModelInputs() {
+    if (!state.model) return;
+    
+    const pos = state.model.position;
+    const rot = state.model.rotation;
+    const scale = state.model.scale;
+    
+    $('#modelPosX').value = pos.x.toFixed(3);
+    $('#modelPosY').value = pos.y.toFixed(3);
+    $('#modelPosZ').value = pos.z.toFixed(3);
+    $('#modelRotX').value = THREE.MathUtils.radToDeg(rot.x).toFixed(1);
+    $('#modelRotY').value = THREE.MathUtils.radToDeg(rot.y).toFixed(1);
+    $('#modelRotZ').value = THREE.MathUtils.radToDeg(rot.z).toFixed(1);
+    $('#modelScaleX').value = scale.x.toFixed(3);
+    $('#modelScaleY').value = scale.y.toFixed(3);
+    $('#modelScaleZ').value = scale.z.toFixed(3);
+}
+
+// ===== CAMERA CONTROLS =====
+function applyCamera() {
+    const pos = new THREE.Vector3(
+        parseFloat($('#camPosX').value) || 0,
+        parseFloat($('#camPosY').value) || 0,
+        parseFloat($('#camPosZ').value) || 5
+    );
+    const target = new THREE.Vector3(
+        parseFloat($('#camTgtX').value) || 0,
+        parseFloat($('#camTgtY').value) || 0,
+        parseFloat($('#camTgtZ').value) || 0
+    );
+    const up = new THREE.Vector3(
+        parseFloat($('#camUpX').value) || 0,
+        parseFloat($('#camUpY').value) || 1,
+        parseFloat($('#camUpZ').value) || 0
+    ).normalize();
+
+    state.camera.position.copy(pos);
+    state.controls.target.copy(target);
+    state.camera.up.copy(up);
+    state.camera.updateProjectionMatrix();
+    state.controls.update();
+    updateCameraInputs();
+}
+
+function resetCamera() {
+    if (state.model) {
+        fitCameraToModel(state.model);
+    } else {
+        state.camera.position.set(0, 0, 5);
+        state.controls.target.set(0, 0, 0);
+        state.camera.up.set(0, 1, 0);
+        state.camera.updateProjectionMatrix();
+        state.controls.update();
+    }
+    updateCameraInputs();
+}
+
+function updateCameraInputs() {
+    $('#camPosX').value = state.camera.position.x.toFixed(3);
+    $('#camPosY').value = state.camera.position.y.toFixed(3);
+    $('#camPosZ').value = state.camera.position.z.toFixed(3);
+    $('#camTgtX').value = state.controls.target.x.toFixed(3);
+    $('#camTgtY').value = state.controls.target.y.toFixed(3);
+    $('#camTgtZ').value = state.controls.target.z.toFixed(3);
+    $('#camUpX').value = state.camera.up.x.toFixed(3);
+    $('#camUpY').value = state.camera.up.y.toFixed(3);
+    $('#camUpZ').value = state.camera.up.z.toFixed(3);
+}
+
+function applyPreset(preset) {
+    const presets = {
+        front:    { pos: [0, 0, 1],   target: [0, 0, 0], up: [0, 1, 0] },
+        back:     { pos: [0, 0, -1],  target: [0, 0, 0], up: [0, 1, 0] },
+        left:     { pos: [-1, 0, 0],  target: [0, 0, 0], up: [0, 1, 0] },
+        right:    { pos: [1, 0, 0],   target: [0, 0, 0], up: [0, 1, 0] },
+        top:      { pos: [0, 1, 0],   target: [0, 0, 0], up: [0, 0, -1] },
+        bottom:   { pos: [0, -1, 0],  target: [0, 0, 0], up: [0, 0, 1] },
+        iso:      { pos: [1, 1, 1],   target: [0, 0, 0], up: [0, 1, 0] },
+        iso2:     { pos: [-1, 1, 1],  target: [0, 0, 0], up: [0, 1, 0] },
+        iso3:     { pos: [1, -1, 1],  target: [0, 0, 0], up: [0, 1, 0] },
+    };
+    
+    const p = presets[preset];
+    if (!p) return;
+    
+    const dist = state.camera.position.distanceTo(state.controls.target);
+    const pos = new THREE.Vector3(...p.pos).normalize().multiplyScalar(dist);
+    
+    state.camera.position.copy(pos);
+    state.controls.target.set(...p.target);
+    state.camera.up.set(...p.up);
+    state.camera.updateProjectionMatrix();
+    state.controls.update();
+    updateCameraInputs();
+    
+    // Update active preset button
+    $$('.preset-btn').forEach(b => b.classList.remove('active'));
+    const btn = $(`.preset-btn[data-preset="${preset}"]`);
+    if (btn) btn.classList.add('active');
+}
+
+// ===== MODEL CONTROLS =====
+function applyModelTransform() {
+    if (!state.model) return;
+    
+    state.model.position.set(
+        parseFloat($('#modelPosX').value) || 0,
+        parseFloat($('#modelPosY').value) || 0,
+        parseFloat($('#modelPosZ').value) || 0
+    );
+    
+    const rotX = THREE.MathUtils.degToRad(parseFloat($('#modelRotX').value) || 0);
+    const rotY = THREE.MathUtils.degToRad(parseFloat($('#modelRotY').value) || 0);
+    const rotZ = THREE.MathUtils.degToRad(parseFloat($('#modelRotZ').value) || 0);
+    state.model.rotation.set(rotX, rotY, rotZ, 'XYZ');
+    
+    state.model.scale.set(
+        parseFloat($('#modelScaleX').value) || 1,
+        parseFloat($('#modelScaleY').value) || 1,
+        parseFloat($('#modelScaleZ').value) || 1
+    );
+    
+    state.transformControls.update();
+    updateModelInfo(state.model);
+}
+
+function resetModel() {
+    if (!state.model) return;
+    state.model.position.set(0, 0, 0);
+    state.model.rotation.set(0, 0, 0);
+    state.model.scale.set(1, 1, 1);
+    applyModelTransform();
+    updateModelInputs();
+}
+
+function uniformScale() {
+    if (!state.model) return;
+    const avg = (state.model.scale.x + state.model.scale.y + state.model.scale.z) / 3;
+    state.model.scale.set(avg, avg, avg);
+    $('#modelScaleX').value = avg.toFixed(3);
+    $('#modelScaleY').value = avg.toFixed(3);
+    $('#modelScaleZ').value = avg.toFixed(3);
+    state.transformControls.update();
+    updateModelInfo(state.model);
+}
+
+// ===== RENDER SETTINGS =====
+function updateRenderSettings() {
+    // FOV
+    state.camera.fov = parseFloat($('#fov').value) || 50;
+    state.camera.updateProjectionMatrix();
+    
+    // Wireframe
+    state.model?.traverse(child => {
+        if (child.isMesh && child.material) {
+            child.material.wireframe = $('#wireframe').checked;
+        }
+    });
+    
+    // Grid
+    if (state.gridHelper) state.gridHelper.visible = $('#grid').checked;
+    
+    // Axes
+    if (state.axesHelper) state.axesHelper.visible = $('#axes').checked;
+    
+    // Shadows
+    state.renderer.shadowMap.enabled = $('#shadows').checked;
+    
+    // Auto rotate
+    state.autoRotate = $('#autoRotate').checked;
+}
+
+// ===== SCREENSHOT =====
+async function takeScreenshot() {
+    if (!state.renderer || !state.scene || !state.camera) return;
+    
+    const width = parseInt($('#shotWidth').value) || 1920;
+    const height = parseInt($('#shotHeight').value) || 1080;
+    
+    showToast(`Capturing ${width}x${height}...`, 'info');
+    
+    // Store original size
+    const origWidth = state.renderer.domElement.width;
+    const origHeight = state.renderer.domElement.height;
+    
+    // Render at high resolution
+    state.renderer.setSize(width, height, false);
+    state.camera.aspect = width / height;
+    state.camera.updateProjectionMatrix();
+    state.renderer.render(state.scene, state.camera);
+    
+    // Get data URL
+    const dataURL = state.renderer.domElement.toDataURL('image/png');
+    
+    // Restore original size
+    state.renderer.setSize(origWidth, origHeight, false);
+    state.camera.aspect = origWidth / origHeight;
+    state.camera.updateProjectionMatrix();
+    
+    // Save to file via server
+    sendToServer('screenshot', { data: dataURL, width, height });
+    
+    showToast('Screenshot captured', 'success');
+}
+
+// ===== UI EVENT HANDLERS =====
+function setupUI() {
+    // Pin button
+    $('#pinBtn').addEventListener('click', () => {
+        state.pinned = !state.pinned;
+        $('#pinBtn').setAttribute('aria-pressed', state.pinned);
+        $('#pinBtn').title = state.pinned ? 'Pinned (click to unpin)' : 'Unpinned (click to pin)';
+        $('#pinBtn').textContent = state.pinned ? '📌' : '📍';
+        $('#closeBtn').classList.toggle('hidden', state.pinned);
+        sendToServer('window_config', { pinned: state.pinned });
+    });
+
+    // Close button
+    $('#closeBtn').addEventListener('click', () => {
+        if (!state.pinned) {
+            sendToServer('close_window', {});
+        }
+    });
+
+    // Collapse panel
+    $('#collapsePanel').addEventListener('click', () => {
+        state.panelCollapsed = !state.panelCollapsed;
+        $('#controlPanel').classList.toggle('collapsed', state.panelCollapsed);
+        $('#collapsePanel').textContent = state.panelCollapsed ? '▶' : '◀';
+        sendToServer('window_config', { panelCollapsed: state.panelCollapsed });
+    });
+
+    // Camera inputs
+    $$('#camPosX, #camPosY, #camPosZ, #camTgtX, #camTgtY, #camTgtZ, #camUpX, #camUpY, #camUpZ')
+        .forEach(el => el.addEventListener('change', applyCamera));
+    $('#applyCamera').addEventListener('click', applyCamera);
+    $('#resetCamera').addEventListener('click', resetCamera);
+
+    // Preset buttons
+    $$('.preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    });
+
+    // Model inputs
+    $$('#modelPosX, #modelPosY, #modelPosZ, #modelRotX, #modelRotY, #modelRotZ, #modelScaleX, #modelScaleY, #modelScaleZ')
+        .forEach(el => el.addEventListener('change', applyModelTransform));
+    $('#applyModel').addEventListener('click', applyModelTransform);
+    $('#resetModel').addEventListener('click', resetModel);
+    $('#uniformScale').addEventListener('click', uniformScale);
+
+    // Render settings
+    $('#fov').addEventListener('change', updateRenderSettings);
+    $('#wireframe').addEventListener('change', updateRenderSettings);
+    $('#grid').addEventListener('change', updateRenderSettings);
+    $('#axes').addEventListener('change', updateRenderSettings);
+    $('#shadows').addEventListener('change', updateRenderSettings);
+    $('#autoRotate').addEventListener('change', updateRenderSettings);
+
+    // Screenshot
+    $('#screenshotBtn').addEventListener('click', takeScreenshot);
+
+    // Panel resize
+    const panel = $('#controlPanel');
+    const handle = $('#resizeHandle');
+    let dragging = false;
+    handle.addEventListener('mousedown', e => {
+        dragging = true;
+        handle.classList.add('dragging');
+        document.body.style.cursor = 'col-resize';
+        e.preventDefault();
+    });
+    document.addEventListener('mousemove', e => {
+        if (!dragging) return;
+        const rect = panel.getBoundingClientRect();
+        const newWidth = Math.max(280, Math.min(400, rect.right - e.clientX));
+        panel.style.width = newWidth + 'px';
+        document.documentElement.style.setProperty('--panel-w', newWidth + 'px');
+    });
+    document.addEventListener('mouseup', () => {
+        if (dragging) { dragging = false; handle.classList.remove('dragging'); document.body.style.cursor = ''; }
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', e => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+        if (e.key === 'Escape') { sendToServer('close_window', {}); }
+        if (e.key === 'r' || e.key === 'R') { resetCamera(); }
+        if (e.key === 'm' || e.key === 'M') { resetModel(); }
+        if (e.key === 's' || e.key === 'S') { if (e.ctrlKey || e.metaKey) { e.preventDefault(); takeScreenshot(); } }
+        if (e.key === ' ') { e.preventDefault(); state.autoRotate = !state.autoRotate; $('#autoRotate').checked = state.autoRotate; }
+    });
+}
+
+// ===== SERVER MESSAGE HANDLING =====
+function connectServer() {
+    // Listen for messages from Python process via postMessage
+    window.addEventListener('message', (event) => {
+        const msg = event.data;
+        if (!msg || !msg.action) return;
+        
+        switch (msg.action) {
+            case 'load_model':
+                loadModel(msg.path);
+                break;
+            case 'set_camera':
+                if (msg.position) state.camera.position.set(...msg.position);
+                if (msg.target) state.controls.target.set(...msg.target);
+                if (msg.up) state.camera.up.set(...msg.up);
+                state.camera.updateProjectionMatrix();
+                state.controls.update();
+                updateCameraInputs();
+                break;
+            case 'set_model_transform':
+                if (state.model) {
+                    if (msg.position) state.model.position.set(...msg.position);
+                    if (msg.rotation) state.model.rotation.set(...msg.rotation);
+                    if (msg.scale) state.model.scale.set(...msg.scale);
+                    applyModelTransform();
+                }
+                break;
+            case 'set_render_settings':
+                if (msg.fov !== undefined) { state.camera.fov = msg.fov; state.camera.updateProjectionMatrix(); $('#fov').value = msg.fov; }
+                if (msg.wireframe !== undefined) { $('#wireframe').checked = msg.wireframe; updateRenderSettings(); }
+                if (msg.grid !== undefined) { $('#grid').checked = msg.grid; updateRenderSettings(); }
+                if (msg.axes !== undefined) { $('#axes').checked = msg.axes; updateRenderSettings(); }
+                if (msg.shadows !== undefined) { $('#shadows').checked = msg.shadows; updateRenderSettings(); }
+                if (msg.autoRotate !== undefined) { state.autoRotate = msg.autoRotate; $('#autoRotate').checked = msg.autoRotate; }
+                break;
+            case 'capture':
+                takeScreenshot();
+                break;
+            case 'close_window':
+                sendToServer('close_window', {});
+                break;
+        }
+    });
+}
+
+// ===== INIT =====
+async function init() {
+    setupUI();
+    connectServer();
+    await initThree();
+    
+    // Load model from URL params
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('model')) {
+        const modelPath = params.get('model');
+        loadModel(modelPath);
+    }
+    
+    // Apply initial camera settings
+    updateCameraInputs();
+    
+    console.log('[Viewer] Ready');
+}
+
+document.addEventListener('DOMContentLoaded', init);
+
+// Expose app for external access
+window.viewerApp = { isReady: false, init };
+// Ensure init runs
+document.addEventListener("DOMContentLoaded", () => { init(); });
+</script></body></html>

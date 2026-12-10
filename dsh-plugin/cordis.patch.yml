@@ -1,0 +1,16 @@
+# Bundle patch for fs-shell-mcp: launch the local Python MCP server through the
+# dsh-mcp-client bridge. Its tools register as mcp__fs-shell__<tool>.
+# Writes and shell commands pop a zenity dialog on the desktop, so allow longer
+# than the default 60 s per call.
+- insert:
+    - id: mcp-fs-shell
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: fs-shell
+        transport: stdio
+        command: /home/bismillah/Downloads/mcp-tool-commander/.venv/bin/python
+        args:
+          - /home/bismillah/Downloads/mcp-tool-commander/server.py
+        cwd: /home/bismillah/Downloads/mcp-tool-commander
+        toolCallTimeoutMs: 180000
+        failOnStartupError: false

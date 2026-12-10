@@ -1,0 +1,17 @@
+{
+  "name": "mcp-3d-viewer",
+  "version": "1.0.0",
+  "description": "3D Model Viewer using Playwright and Three.js",
+  "type": "module",
+  "main": "viewer_3d.js",
+  "scripts": {
+    "start": "node viewer_3d.js",
+    "install-browsers": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "^1.45.0",
+    "ws": "^8.18.0",
+    "express": "^4.19.0",
+    "cors": "^2.8.5"
+  }
+}
