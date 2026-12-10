@@ -1,1 +1,46 @@
+# ---- Secrets / environment (NEVER commit API keys) ----
+.env
 *.env
+DoNotRead.env
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# ---- Node ----
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# ---- Build / backup artifacts ----
+CMakeFiles/
+*.bak
+*.log
+logs/
+
+# ---- Agent / editor working dirs ----
+.opencode/
+.idea/
+.vscode/
+*.swp
+
+# ---- Generated outputs & local work ----
+outputs/
+work/
+*.rpt
+transcript
+
+# ---- Large / binary local artifacts ----
+ollama-linux-amd64.tar.zst
+hand_landmarker.task
+test_model.glb
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
