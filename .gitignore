@@ -36,6 +36,16 @@ work/
 *.rpt
 transcript
 
+# ---- Tool state (normally lives in ~/.config/mcp-tool-commander) ----
+agents.json
+background_tasks.json
+todos_goals.json
+
+# ---- Playwright ----
+playwright-report/
+test-results/
+.last-run.json
+
 # ---- Large / binary local artifacts ----
 ollama-linux-amd64.tar.zst
 hand_landmarker.task

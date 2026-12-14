@@ -106,9 +106,21 @@ TRILLIS_3D_MODEL_NVIDIA_API_KEY           = nvapi-...
 FLUX_3_IMAGE_MODEL_NVIDIA_API_KEY         = nvapi-...
 CHATTERBOX_TTS_MODEL_NVIDIA_API_KEY       = nvapi-...
 WHISPER_LARGE_3_STT_MODEL_NVIDIA_API_KEY  = nvapi-...
+SubQ_Savant_API_KEY                      = <subq key>
 ```
 
 Each model uses its own key (falling back to `NVIDIA_API_KEY`). You can also set the env vars in your shell instead of the file.
+
+**SubQ** (used by the agent system) reads `SubQ_Savant_API_KEY` (or
+`SUBQ_API_KEY`) and uses two models:
+
+| Purpose | Default model | Endpoint |
+|---|---|---|
+| Text generation | `subq-savant-1.4` | `POST https://api.subq.ai/v1/chat/completions` |
+| Decisions | `subq-snap-1.3` | `POST https://api.subq.ai/v1/systemone` |
+
+Override with `SUBQ_BASE_URL`, `SUBQ_TEXT_MODEL`, `SUBQ_DECISION_MODEL`.
+See [docs.subq.ai](https://docs.subq.ai/endpoints/chat-completions-api/).
 
 ### Permission config
 
@@ -219,6 +231,27 @@ Point your MCP client (Claude Desktop, LM Studio, opencode, …) at this command
 | `show_todo_window` / `close_todo_window` | Live desktop window. |
 | `todo_stats` / `search_todos_goals` | Statistics and search. |
 
+### Agents (SubQ-powered)
+| Tool | Description |
+|---|---|
+| `create_agent` | Create an agent (name, instructions, role, `is_lead`, parent, model). The first agent becomes the lead. |
+| `list_agents` | List every agent with status, role and message counts. |
+| `list_agents_filtered` | Filter by status, role, name substring, lead flag or parent. |
+| `get_agent` | One agent's details (optionally with inbox and history). |
+| `send_agent_message` | Message an agent; optionally wait for its reply. |
+| `send_message_to_lead` | Message the lead agent (auto-creates one if needed). |
+| `get_agent_messages` | Read an agent's inbox. |
+| `remove_agent` / `stop_agent` | Delete an agent / stop its runtime. |
+| `set_lead_agent` | Promote an agent to lead. |
+| `agent_broadcast` | Send the same message to every agent. |
+| `agent_stats` | Counts by status, total turns, unread messages. |
+| `run_agent_turn` | Force-process an agent's inbox as a background task. |
+
+Agents are full workers: each turn they can **call any Commander tool**
+(shell, files, NVIDIA AI, 3D viewer, todos, …), **message other agents**, or
+**delegate** work - driven by SubQ Snap decisions and SubQ Savant text. Their
+final answers are also filed as reports in the lead agent's inbox.
+
 ### Media (video)
 `details_video`, `analyze_video`, `video_clip`, `video_transcode`, `video_extract_audio`, `video_concat`, `video_thumbnail`, `video_mute`, `video_speed`, `video_convert`
 
@@ -325,6 +358,46 @@ A Playwright-driven Chromium window rendering models with Three.js (`viewer_3d.j
 The viewer talks to the server over a local WebSocket; the server talks to the viewer process over stdin/stdout.
 
 ---
+
+## Agent system
+
+Agents are LLM workers that live inside the Commander server. Each agent has
+its own runtime thread, inbox and history, and can use every Commander tool.
+
+```python
+# Create a team (the first agent becomes the lead)
+create_agent(name="Lead",    instructions="Coordinate the team.", is_lead=True)
+create_agent(name="Coder",   instructions="You write and test code.", role="developer")
+create_agent(name="Reviewer", instructions="You review code critically.", role="reviewer")
+
+# Give work to an agent and wait for its answer
+send_agent_message("Coder", "List the files in this project and summarize it.", wait=True)
+
+# The lead can be addressed directly
+send_message_to_lead("What is the team doing right now?", wait=True)
+
+# Inspect / manage
+list_agents()
+list_agents_filtered(status="idle", role="developer")
+get_agent_messages("Coder")
+remove_agent("Reviewer")
+```
+
+**How a turn works**
+
+1. The agent collects its unread messages.
+2. **SubQ Snap** decides the next action: `use_tool`, `reply`, `delegate` or
+   `finish` (and whether the task is complete).
+3. If it chooses a tool, **SubQ Savant** emits `{"tool": ..., "arguments": ...}`,
+   the Commander executes it, and the result is fed back to the agent.
+4. If it chooses to delegate, another agent receives a message.
+5. The loop repeats (up to `AGENT_MAX_STEPS`, default 6), then the final reply
+   is stored and filed as a report in the lead's inbox.
+
+Agent state persists in `~/.config/mcp-tool-commander/agents.json`.
+Agent management tools (`create_agent`, `remove_agent`, …) are blocked from
+being called *by agents themselves* to prevent runaway agent trees; messaging
+tools are allowed.
 
 ## Todo / goal system
 

@@ -15,6 +15,7 @@ Run manually:
 Configure in your MCP client (Claude Desktop / LM Studio) to launch this
 via stdio -- see README.md.
 """
+import asyncio
 import fnmatch
 import json
 import subprocess
@@ -4209,6 +4210,330 @@ def ask_question(
     if r.returncode != 0 or not r.stdout.strip():
         return f"ERROR: question window failed (exit {r.returncode}): {r.stderr.strip()[-600:]}"
     return r.stdout.strip()
+
+
+# ---------------------------------------------------------------------------
+# Agents -- SubQ Savant (text) + SubQ Snap (decisions) powered sub-agents that
+# can use every Commander tool, message each other, report to the lead, etc.
+# ---------------------------------------------------------------------------
+
+import agents as agent_registry
+
+_tools_cache_for_agents: list | None = None
+
+
+def _commander_tool_list() -> list:
+    """Return [{'name','description'}] for every registered tool (cached)."""
+    global _tools_cache_for_agents
+    if _tools_cache_for_agents is None:
+        try:
+            tools = asyncio.run(mcp.list_tools())
+            _tools_cache_for_agents = [
+                {"name": t.name, "description": t.description or ""} for t in tools
+            ]
+        except Exception:
+            return []
+    return _tools_cache_for_agents
+
+
+def _execute_commander_tool(name: str, args: dict) -> str:
+    """Execute a Commander tool synchronously (called from agent threads)."""
+    result = asyncio.run(mcp.call_tool(name, args))
+    content = result[0] if isinstance(result, tuple) else result
+    texts = []
+    for item in content or []:
+        texts.append(getattr(item, "text", str(item)))
+    return "\n".join(texts)
+
+
+agent_registry.set_tool_executor(_execute_commander_tool)
+agent_registry.set_tools_describer(_commander_tool_list)
+background_tasks.register_python_function("agent_turn", agent_registry.run_agent_turn_task)
+
+
+@mcp.tool()
+def create_agent(
+    name: str,
+    instructions: str = "",
+    role: str = "worker",
+    is_lead: bool = False,
+    parent_id: str = "",
+    model: str = "",
+) -> str:
+    """
+    Create a new agent. The first agent created becomes the lead agent
+    unless is_lead is True on another one.
+
+    Agents run turns powered by SubQ models: they can call any Commander tool,
+    message other agents, and report back to the lead.
+
+    Args:
+        name: unique agent name
+        instructions: system prompt / role description for the agent
+        role: free-form role label (default "worker")
+        is_lead: make this agent the lead agent
+        parent_id: optional id of the agent that spawned it
+        model: optional text model id override (default subq-savant-1.4)
+    """
+    try:
+        agent = agent_registry.create_agent(
+            name=name, instructions=instructions, role=role,
+            is_lead=is_lead, parent_id=parent_id or None, model=model,
+        )
+    except ValueError as e:
+        return f"ERROR: {e}"
+    return json.dumps(agent.to_dict(include_messages=False), indent=2)
+
+
+@mcp.tool()
+def list_agents() -> str:
+    """
+    List all agents with their status, role, message counts and last reply.
+    """
+    agents = agent_registry.list_agents()
+    if not agents:
+        return "No agents yet. Use create_agent to add one."
+    lines = [f"{len(agents)} agent(s):"]
+    for a in agents:
+        unread = sum(1 for m in a.inbox if not m.get("read"))
+        lines.append(
+            f"  {a.id} | {a.name} | role={a.role} | status={a.status} | "
+            f"lead={'yes' if a.is_lead else 'no'} | turns={a.turns} | "
+            f"inbox={len(a.inbox)} (unread {unread})"
+        )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def list_agents_filtered(
+    status: str = "",
+    role: str = "",
+    name_contains: str = "",
+    is_lead: bool | None = None,
+    parent_id: str = "",
+    limit: int = 100,
+) -> str:
+    """
+    List agents matching filters (all filters optional).
+
+    Args:
+        status: e.g. "idle", "working", "waiting", "error", "stopped"
+        role: role label to match
+        name_contains: case-insensitive substring of the agent name
+        is_lead: only lead agents (true) or non-lead agents (false)
+        parent_id: only agents spawned by this agent id
+        limit: maximum number to return
+    """
+    agents = agent_registry.list_agents(
+        status=status or None,
+        role=role or None,
+        name_contains=name_contains or None,
+        is_lead=is_lead,
+        parent_id=parent_id or None,
+        limit=limit,
+    )
+    if not agents:
+        return "No agents matched the filters."
+    lines = [f"{len(agents)} agent(s) matched:"]
+    for a in agents:
+        lines.append(
+            f"  {a.id} | {a.name} | role={a.role} | status={a.status} | "
+            f"lead={'yes' if a.is_lead else 'no'} | turns={a.turns}"
+        )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def get_agent(agent_id: str, include_messages: bool = False) -> str:
+    """
+    Get one agent's details.
+
+    Args:
+        agent_id: agent id or name
+        include_messages: include inbox and history
+    """
+    agent = agent_registry.get_agent(agent_id)
+    if not agent:
+        return f"ERROR: agent not found: {agent_id}"
+    return json.dumps(agent.to_dict(include_messages=include_messages), indent=2)
+
+
+@mcp.tool()
+async def send_agent_message(
+    agent_id: str,
+    message: str,
+    wait: bool = False,
+    timeout: int = 120,
+) -> str:
+    """
+    Send a message to an agent. The agent processes it in its own runtime and
+    can use Commander tools to act on it.
+
+    Args:
+        agent_id: agent id or name
+        message: message content
+        wait: if True, block until the agent finishes its turn and return its reply
+        timeout: max seconds to wait when wait=True
+    """
+    existing = agent_registry.get_agent(agent_id)
+    turns_before = existing.turns if existing else 0
+    try:
+        agent = agent_registry.send_message(agent_id, message, sender="user", sender_id="user")
+    except ValueError as e:
+        return f"ERROR: {e}"
+
+    if not wait:
+        return json.dumps({"agent_id": agent.id, "name": agent.name, "status": "message queued"})
+
+    def _wait():
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if agent.turns > turns_before and not agent._busy:
+                return agent
+            time.sleep(0.25)
+        return None
+
+    finished = await asyncio.to_thread(_wait)
+    if finished is None:
+        return f"ERROR: agent {agent.name} did not finish within {timeout}s"
+    if finished.status == "error":
+        return f"ERROR: agent {agent.name} failed: {finished.last_error}"
+    return finished.last_reply
+
+
+@mcp.tool()
+async def send_message_to_lead(
+    message: str,
+    wait: bool = False,
+    timeout: int = 120,
+) -> str:
+    """
+    Send a message to the lead agent (creates a default "Lead" agent if none exists).
+
+    Args:
+        message: message content
+        wait: if True, block until the lead finishes its turn and return its reply
+        timeout: max seconds to wait when wait=True
+    """
+    lead = agent_registry.get_lead_agent()
+    return await send_agent_message(lead.id, message, wait=wait, timeout=timeout)
+
+
+@mcp.tool()
+def get_agent_messages(agent_id: str, unread_only: bool = False, limit: int = 50) -> str:
+    """
+    Read an agent's inbox messages.
+
+    Args:
+        agent_id: agent id or name
+        unread_only: only return unread messages
+        limit: maximum messages to return (most recent)
+    """
+    try:
+        msgs = agent_registry.get_messages(agent_id, unread_only=unread_only, limit=limit)
+    except ValueError as e:
+        return f"ERROR: {e}"
+    if not msgs:
+        return "No messages."
+    return json.dumps(msgs, indent=2)
+
+
+@mcp.tool()
+def remove_agent(agent_id: str, force: bool = False) -> str:
+    """
+    Remove an agent (stops its runtime and deletes it from the registry).
+
+    Args:
+        agent_id: agent id or name
+        force: remove even if the agent is currently working
+    """
+    try:
+        ok = agent_registry.remove_agent(agent_id, force=force)
+    except ValueError as e:
+        return f"ERROR: {e}"
+    return f"Removed agent {agent_id}" if ok else f"ERROR: agent not found: {agent_id}"
+
+
+@mcp.tool()
+def stop_agent(agent_id: str) -> str:
+    """
+    Stop an agent's runtime without deleting it.
+
+    Args:
+        agent_id: agent id or name
+    """
+    try:
+        agent = agent_registry.stop_agent(agent_id)
+    except ValueError as e:
+        return f"ERROR: {e}"
+    return f"Stopped agent {agent.name} ({agent.id})"
+
+
+@mcp.tool()
+def set_lead_agent(agent_id: str) -> str:
+    """
+    Make an agent the lead agent.
+
+    Args:
+        agent_id: agent id or name
+    """
+    try:
+        agent = agent_registry.set_lead_agent(agent_id)
+    except ValueError as e:
+        return f"ERROR: {e}"
+    return f"Lead agent is now {agent.name} ({agent.id})"
+
+
+@mcp.tool()
+def agent_broadcast(message: str) -> str:
+    """
+    Send the same message to every agent.
+
+    Args:
+        message: message content
+    """
+    count = agent_registry.broadcast(message)
+    return f"Broadcast to {count} agent(s)"
+
+
+@mcp.tool()
+def agent_stats() -> str:
+    """
+    Get agent system statistics (counts by status, total turns, unread messages).
+    """
+    return json.dumps(agent_registry.get_stats(), indent=2)
+
+
+@mcp.tool()
+async def run_agent_turn(agent_id: str, async_mode: bool = True, timeout: int = 300) -> str:
+    """
+    Force an agent to process its unread messages as a background task.
+
+    Args:
+        agent_id: agent id or name
+        async_mode: if True, return a background task id; if False, wait for the result
+        timeout: max seconds to wait when async_mode=False
+    """
+    agent = agent_registry.get_agent(agent_id)
+    if not agent:
+        return f"ERROR: agent not found: {agent_id}"
+
+    task = background_tasks.create_task(
+        task_type="python",
+        command="agent_turn",
+        args={"agent_id": agent.id},
+        timeout=timeout,
+    )
+
+    if async_mode:
+        return json.dumps({"task_id": task.task_id, "agent_id": agent.id, "status": task.status})
+
+    finished = await asyncio.to_thread(background_tasks.wait_for_task, task.task_id, timeout)
+    if not finished:
+        return f"ERROR: agent turn did not finish within {timeout}s"
+    if finished.status != "completed":
+        return f"ERROR: {finished.error or finished.stderr}"
+    return finished.stdout
 
 
 if __name__ == "__main__":
